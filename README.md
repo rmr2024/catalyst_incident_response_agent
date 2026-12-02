@@ -1,27 +1,56 @@
 # Incident Response Agent
 
-A incident response application with a FastAPI backend and a Streamlit frontend. It ingests incident alerts, records investigation and remediation activity, and provides incident analytics and post-mortems. The application stores incident data in SQLite and exposes a REST API with server-sent event streams.
+An AI-assisted incident response system that uses long-term operational memory. It ingests production alerts, finds similar past incidents, recommends remediation steps that worked before, keeps humans in control of every action, and learns from each resolved incident.
 
-## Current Architecture
+The design rests on one idea: an incident response agent should not investigate every outage from scratch. It should remember what happened before, what worked, what failed and what engineers learned.
 
-- `backend/main.py` creates the FastAPI app, initializes the database, and registers API routers.
-- `backend/api/` contains alert, incident, feedback, event, admin, post-mortem, and analytics routes.
-- `backend/core/` coordinates incident intake, execution, outcomes, and event delivery.
-- `backend/db/` contains SQLModel records, SQLite setup, and CRUD helpers.
-- `backend/schemas.py` contains request/response data contracts.
-- `frontend/` contains the Streamlit console, including Dashboard and Simulator pages, plus Python mock incident and scenario fixtures.
+## Overview
 
-The backend can use configured integrations when available and includes fallback behavior for unavailable agent, memory, and action integrations.
+During an incident, engineers spend valuable time searching previous incidents, runbooks, logs and post-mortems. A language model can reason about the current incident, but without organizational memory it cannot know whether the same failure has happened before, what its root cause was, or which fixes worked.
+
+This project combines an LLM-based investigation workflow with long-term incident memory provided by Hindsight:
+
+1. **Alert:** an alert arrives through the API or a webhook (generic or Alertmanager format).
+2. **Classification:** the incident is normalized and assigned a severity.
+3. **Memory recall:** similar historical incidents, their root causes and their successful and failed fixes are retrieved.
+4. **Investigation:** the agent proposes root-cause hypotheses with supporting evidence and a recommended runbook.
+5. **Human approval:** an engineer accepts, edits or rejects the recommendation.
+6. **Simulated remediation:** approved actions are executed in simulation mode.
+7. **Verification and post-mortem:** the outcome is recorded and a post-mortem is generated.
+8. **Learning:** the resolved incident is written back to memory for future investigations.
+
+Memory can be switched on and off at runtime to compare investigations with and without historical context.
+
+## Architecture
+
+| Component | Technology | Purpose |
+|---|---|---|
+| Frontend | Streamlit | Dashboard, simulator, war room, post-mortem and analytics pages |
+| Backend | Python, FastAPI | REST API, orchestration and server-sent event streams |
+| Validation | Pydantic | Request and response models |
+| Language model | Anthropic or Groq, through `backend/llm.py` | Investigation and post-mortem generation |
+| Memory | Hindsight | Long-term incident memory |
+| Database | SQLite with SQLModel | Incidents, events, actions and audit log |
+
+Backend layout:
+
+- `backend/main.py` creates the FastAPI application, initializes the database and registers the routers.
+- `backend/api/` contains the alert, incident, feedback, event, admin, post-mortem and analytics routes.
+- `backend/core/` coordinates incident intake, execution, outcomes, severity and event delivery.
+- `backend/db/` contains the SQLModel records, database session setup and CRUD helpers.
+- `backend/memory/` wraps the memory service.
+
+The backend falls back gracefully when the agent, memory or action integrations are not configured.
 
 ## Prerequisites
 
 - Python 3.11 or later
-- For container use: Docker Desktop with its Linux engine running and Docker Compose support
-- Optional integration credentials/settings are listed in `backend/.env.example`
+- Optional: Docker Desktop (Linux engine) with Docker Compose
+- Optional: credentials for the LLM provider and Hindsight, listed in `backend/.env.example`
 
-## Run Locally
+## Getting started
 
-In PowerShell:
+### Run locally (PowerShell)
 
 ```powershell
 cd backend
@@ -32,105 +61,101 @@ python -m pip install -r requirements.txt
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-The API is available at `http://localhost:8000`; interactive OpenAPI documentation is at `http://localhost:8000/docs`. The default local SQLite database is `backend/incidents.db` when launched from the `backend` directory. The application creates its tables on startup.
+The API is available at `http://localhost:8000`, with interactive documentation at `http://localhost:8000/docs`. The SQLite database is created at `backend/incidents.db` on first start.
 
-Set optional provider and integration values in `backend/.env` as needed. Do not commit secrets.
+To start the console, in a second terminal:
 
-## Run With Docker Compose
+```powershell
+cd frontend
+python -m pip install -r requirements.txt
+streamlit run app.py
+```
 
-From the repository root:
+### Run with Docker Compose
 
 ```powershell
 docker compose up --build
 ```
 
-Compose builds only the backend, using `backend/` as its build context, and publishes port 8000. The `backend-data` named volume is mounted at `/data`, with SQLite configured at `/data/incidents.db`; incident data persists across container recreation. Stop the service with `docker compose down`. `docker compose down --volumes` also deletes the database volume and its data.
+Compose builds and runs the backend only, on port 8000. Incident data is stored in the `backend-data` volume and persists across restarts. `docker compose down --volumes` removes the volume and its data.
 
-This Compose setup is backend-only: it does not build or launch the Streamlit frontend. The image build requires Docker Desktop's Linux engine to be running.
+### Configuration
 
-## API
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | SQLite connection string |
+| `CORS_ORIGINS` | Allowed frontend origins |
+| `MEMORY_ENABLED` | Enables or disables memory recall at startup |
+| `CRITICAL_SERVICES` | Services treated as critical during severity classification |
+| `LLM_PROVIDER`, `LLM_MODEL` | Language model provider and model |
+| `ANTHROPIC_API_KEY`, `GROQ_API_KEY` | Provider credentials |
+| `HINDSIGHT_URL`, `HINDSIGHT_API_KEY`, `HINDSIGHT_BANK` | Memory service connection |
+| `NOVEL_THRESHOLD` | Similarity threshold below which an incident is treated as novel |
 
-All endpoints are served from `http://localhost:8000`.
+Do not commit secrets to the repository.
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `GET` | `/health` | Health and memory-enabled status |
-| `POST` | `/alerts` | Ingest an alert |
-| `POST` | `/alerts/webhook` | Ingest generic or Alertmanager webhook payloads |
-| `POST` | `/alerts/demo` | Create the built-in payments database demo incident |
-| `GET` | `/incidents` | List incidents; supports status, service, severity, active, and limit filters |
-| `GET` | `/incidents/stats` | Existing incident statistics |
-| `GET` | `/incidents/{incident_id}` | Incident details |
-| `GET` | `/incidents/{incident_id}/timeline` | Combined event, action, and audit timeline |
-| `GET` | `/incidents/{incident_id}/memory-calls` | Memory-related incident events |
-| `GET` | `/incidents/{incident_id}/similar` | Similar incidents from the recommendation |
-| `GET` | `/incidents/{incident_id}/events` | Per-incident server-sent event stream |
-| `GET` | `/events/stream` | Global server-sent event stream |
-| `POST` | `/incidents/{incident_id}/feedback` | Accept, edit, or reject a recommendation |
-| `POST` | `/incidents/{incident_id}/investigate` | Restart an incident investigation |
-| `POST` | `/incidents/{incident_id}/simulate` | Execute the incident's remediation actions |
-| `POST` | `/incidents/{incident_id}/resolve` | Record incident outcome and resolution |
-| `POST`, `GET` | `/settings/memory` | Read or change the memory-enabled setting |
-| `POST` | `/reset` | Reset incident data and memory setting |
-| `GET` | `/audit` | List audit entries; supports incident_id and limit filters |
-| `POST` | `/incidents/{incident_id}/postmortem` | Generate a post-mortem response from recorded incident data |
-| `GET` | `/analytics` | Return overall statistics and field distributions |
+## Usage
 
-The per-incident simulation endpoint is `/incidents/{incident_id}/simulate`. The separate P3 scenario API routes `GET /simulate/scenarios` and `POST /simulate/{scenario_id}` are not present. The `/assistant` router currently has no endpoints.
-
-### P6: Post-mortem and Analytics
-
-`POST /incidents/{incident_id}/postmortem` returns the existing `Postmortem` response fields: summary, timeline, impact, root cause, resolution, and lessons. It uses recorded incident, event, action, audit, alert, and recommendation data; the generated response is not stored as a separate record.
-
-`GET /analytics` extends the existing statistics with memory-use counts, TTR summaries, and distributions for suggestion verdict, outcome, and top hypothesis. `GET /incidents/stats` retains the original statistics response.
-
-### Example Requests
-
-Trigger the built-in demo alert in PowerShell:
+Create the built-in demo incident (a payments database outage) and inspect it:
 
 ```powershell
 $demo = Invoke-RestMethod -Method Post -Uri http://localhost:8000/alerts/demo
-$demo
-```
-
-List incidents and inspect analytics/statistics:
-
-```powershell
 Invoke-RestMethod http://localhost:8000/incidents
-Invoke-RestMethod http://localhost:8000/analytics
-Invoke-RestMethod http://localhost:8000/incidents/stats
+Invoke-RestMethod -Method Post -Uri "http://localhost:8000/incidents/$($demo.incident_id)/postmortem"
 ```
 
-After the incident has been created, generate its post-mortem:
-
-```powershell
-$id = $demo.incident_id
-Invoke-RestMethod -Method Post -Uri "http://localhost:8000/incidents/$id/postmortem"
-```
-
-Equivalent curl examples:
+Equivalent `curl` commands:
 
 ```sh
 curl -X POST http://localhost:8000/alerts/demo
 curl http://localhost:8000/analytics
-curl http://localhost:8000/incidents/stats
 curl -X POST http://localhost:8000/incidents/INC-1001/postmortem
 ```
 
-## Development and Testing
+## API reference
 
-Run the backend from its directory so settings and the default SQLite file resolve as expected:
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Health and memory status |
+| `POST` | `/alerts` | Ingest an alert |
+| `POST` | `/alerts/webhook` | Ingest generic or Alertmanager webhook payloads |
+| `POST` | `/alerts/demo` | Create the built-in demo incident |
+| `GET` | `/incidents` | List incidents; filter by status, service, severity, active and limit |
+| `GET` | `/incidents/stats` | Incident statistics |
+| `GET` | `/incidents/{id}` | Incident details |
+| `GET` | `/incidents/{id}/timeline` | Combined event, action and audit timeline |
+| `GET` | `/incidents/{id}/memory-calls` | Memory-related events for the incident |
+| `GET` | `/incidents/{id}/similar` | Similar historical incidents |
+| `GET` | `/incidents/{id}/events` | Server-sent event stream for one incident |
+| `GET` | `/events/stream` | Global server-sent event stream |
+| `POST` | `/incidents/{id}/feedback` | Accept, edit or reject a recommendation |
+| `POST` | `/incidents/{id}/investigate` | Restart an investigation |
+| `POST` | `/incidents/{id}/simulate` | Execute the remediation actions in simulation |
+| `POST` | `/incidents/{id}/resolve` | Record the outcome and resolution |
+| `GET`, `POST` | `/settings/memory` | Read or change the memory setting |
+| `POST` | `/reset` | Delete all incident data and reset the memory setting |
+| `GET` | `/audit` | Audit entries; filter by incident and limit |
+| `POST` | `/incidents/{id}/postmortem` | Generate a post-mortem from the recorded incident data |
+| `GET` | `/analytics` | Statistics, memory usage, time-to-resolve and outcome distributions |
+
+## Testing
 
 ```powershell
 cd backend
-python -m compileall -q .
+python -m pip install pytest
+python -m pytest tests
 ```
 
-There is currently no checked-in automated test suite. Use `/docs` to inspect and exercise the API. For a clean local reset, `POST /reset` deletes all incident, event, action, and audit records.
+## Safety and scope
 
-## Current Limitations
+All remediation is simulated; the system does not execute actions against real infrastructure. Every recommended action requires explicit human approval, and every step is recorded in the audit log.
 
-- There are no P3 seed or scenario JSON files on current main. The frontend does include mock incident and scenario fixtures, and the backend provides the built-in `POST /alerts/demo` alert.
-- The P3 scenario API routes `GET /simulate/scenarios` and `POST /simulate/{scenario_id}` are not implemented; per-incident simulation is available at `POST /incidents/{incident_id}/simulate`.
-- The `/assistant` router currently has no endpoints.
-- Docker image builds require Docker Desktop's Linux engine to be running.
+## Known limitations
+
+- Scenario routes (`GET /simulate/scenarios`, `POST /simulate/{scenario_id}`) are not implemented; per-incident simulation is available at `POST /incidents/{id}/simulate`.
+- The `/assistant` router has no endpoints yet.
+- The Docker Compose setup does not include the Streamlit frontend.
+
+## Documentation
+
+The original design document, including the full incident lifecycle and feature tiers, is in [docs/DESIGN.md](docs/DESIGN.md). Further detail is in [FEATURES.md](FEATURES.md) and [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).

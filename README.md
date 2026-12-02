@@ -1,5 +1,10 @@
 # Incident Response Agent
 
+
+
+https://github.com/user-attachments/assets/102d6825-fde0-451a-8be4-44de56675ba0
+
+
 An AI-assisted incident response system that uses long-term operational memory. It ingests production alerts, finds similar past incidents, recommends remediation steps that worked before, keeps humans in control of every action, and learns from each resolved incident.
 
 The design rests on one idea: an incident response agent should not investigate every outage from scratch. It should remember what happened before, what worked, what failed and what engineers learned.
